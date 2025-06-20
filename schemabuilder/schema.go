@@ -1,6 +1,7 @@
 package schemabuilder
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 
@@ -11,16 +12,33 @@ import (
 // can be registered against the "Mutation", "Query" and "Subscription" objects in order to
 // build out a full GraphQL schema.
 type Schema struct {
-	objects      map[string]*Object
-	enumTypes    map[reflect.Type]*EnumMapping
-	inputObjects map[string]*InputObject
+	objects          map[string]*Object
+	enumTypes        map[reflect.Type]*EnumMapping
+	inputObjects     map[string]*InputObject
+	directiveHandlers map[string]DirectiveHandler
+}
+
+// DirectiveHandler is a function that processes a custom directive
+// It receives the directive name, arguments, and the current context
+// Returns whether the field/fragment should be included and any error
+type DirectiveHandler func(directiveName string, args interface{}, ctx interface{}) (bool, error)
+
+// DirectiveContext provides context information for directive handlers
+type DirectiveContext struct {
+	// The field or fragment being processed
+	FieldName string
+	// The parent object type
+	ParentType string
+	// Additional context data
+	Context context.Context
 }
 
 // NewSchema creates a new schema.
 func NewSchema() *Schema {
 	schema := &Schema{
-		objects:      make(map[string]*Object),
-		inputObjects: make(map[string]*InputObject),
+		objects:           make(map[string]*Object),
+		inputObjects:      make(map[string]*InputObject),
+		directiveHandlers: make(map[string]DirectiveHandler),
 	}
 
 	return schema
@@ -164,11 +182,12 @@ func (s *Schema) Subscription() *Object {
 // Query, Mutation and Subscription Objects and ensure that those functions are returning other Objects that we can resolve in our GraphQL graph.
 func (s *Schema) Build() (*graphql.Schema, error) {
 	sb := &schemaBuilder{
-		types:        make(map[reflect.Type]graphql.Type),
-		objects:      make(map[reflect.Type]*Object),
-		enumMappings: s.enumTypes,
-		typeCache:    make(map[reflect.Type]cachedType, 0),
-		inputObjects: make(map[reflect.Type]*InputObject, 0),
+		types:             make(map[reflect.Type]graphql.Type),
+		objects:           make(map[reflect.Type]*Object),
+		enumMappings:      s.enumTypes,
+		typeCache:         make(map[reflect.Type]cachedType, 0),
+		inputObjects:      make(map[reflect.Type]*InputObject, 0),
+		directiveHandlers: s.directiveHandlers,
 	}
 
 	for _, object := range s.objects {
@@ -210,10 +229,28 @@ func (s *Schema) Build() (*graphql.Schema, error) {
 		return nil, err
 	}
 	return &graphql.Schema{
-		Query:        queryTyp,
-		Mutation:     mutationTyp,
-		Subscription: subscriptionTyp,
+		Query:             queryTyp,
+		Mutation:          mutationTyp,
+		Subscription:      subscriptionTyp,
+		DirectiveHandlers: convertDirectiveHandlers(sb.directiveHandlers),
 	}, nil
+}
+
+// convertDirectiveHandlers converts our DirectiveHandler map to the graphql.Schema expected type
+func convertDirectiveHandlers(handlers map[string]DirectiveHandler) map[string]func(directiveName string, args interface{}, ctx interface{}) (bool, error) {
+	if handlers == nil {
+		return nil
+	}
+	
+	converted := make(map[string]func(directiveName string, args interface{}, ctx interface{}) (bool, error))
+	for name, handler := range handlers {
+		// Capture the handler in the closure properly
+		h := handler
+		converted[name] = func(directiveName string, args interface{}, ctx interface{}) (bool, error) {
+			return h(directiveName, args, ctx)
+		}
+	}
+	return converted
 }
 
 //MustBuild builds a schema and panics if an error occurs.
@@ -295,4 +332,20 @@ func copyEnumMappings(mapping *EnumMapping) *EnumMapping {
 	}
 
 	return enum
+}
+
+// RegisterDirective registers a custom directive handler
+// Example usage:
+//   schema.RegisterDirective("deprecated", func(directiveName string, args interface{}, ctx DirectiveContext) (bool, error) {
+//       // Custom logic for handling @deprecated directive
+//       return true, nil // Include the field but could log deprecation warning
+//   })
+func (s *Schema) RegisterDirective(name string, handler DirectiveHandler) {
+	s.directiveHandlers[name] = handler
+}
+
+// GetDirectiveHandler returns the handler for a given directive name
+func (s *Schema) GetDirectiveHandler(name string) (DirectiveHandler, bool) {
+	handler, exists := s.directiveHandlers[name]
+	return handler, exists
 }

@@ -119,7 +119,7 @@ func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *httpHandler) execute(ctx context.Context, root graphql.Type, query *graphql.Query) (interface{}, error) {
-	return h.executor.Execute(ctx, root, nil, query)
+	return graphql.ExecuteWithSchema(ctx, h.schema, root, nil, query)
 }
 
 type graphqlVariableKeyType int

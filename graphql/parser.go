@@ -476,7 +476,7 @@ func Flatten(selectionSet *SelectionSet) ([]*Selection, error) {
 			grouped[selection.Alias] = append(grouped[selection.Alias], selection)
 		}
 		for _, fragment := range selectionSet.Fragments {
-			if ok, err := shouldIncludeNode(fragment.Directives); err != nil {
+			if ok, err := shouldIncludeNodeBuiltinOnly(fragment.Directives); err != nil {
 				return jerrors.NestErrorPaths(err, fragment.Fragment.Name)
 
 			} else if !ok {
