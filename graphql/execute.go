@@ -13,6 +13,7 @@ import (
 
 type Executor struct {
 	iterate bool
+	schema  *Schema
 }
 
 type computationOutput struct {
@@ -151,7 +152,7 @@ func (e *Executor) executeObject(ctx context.Context, typ *Object, source interf
 
 	// for every selection, resolve the value and store it in the output object
 	for _, selection := range selections {
-		if ok, err := shouldIncludeNode(selection.Directives); err != nil {
+		if ok, err := shouldIncludeNode(selection.Directives, e.schema, selection.Name, typ.Name, ctx); err != nil {
 			if err == ErrNoUpdate {
 				return nil, err
 			}
@@ -307,7 +308,7 @@ func findDirectiveWithName(directives []*Directive, name string) *Directive {
 	return nil
 }
 
-func shouldIncludeNode(directives []*Directive) (bool, error) {
+func shouldIncludeNodeBuiltinOnly(directives []*Directive) (bool, error) {
 	parseIf := func(d *Directive) (bool, error) {
 		args := d.Args.(map[string]interface{})
 		if args["if"] == nil {
@@ -334,7 +335,54 @@ func shouldIncludeNode(directives []*Directive) (bool, error) {
 
 	includeDirective := findDirectiveWithName(directives, "include")
 	if includeDirective != nil {
-		return parseIf(includeDirective)
+		result, err := parseIf(includeDirective)
+		if err != nil {
+			return false, err
+		}
+		if !result {
+			return false, nil
+		}
+	}
+
+	return true, nil
+}
+
+func shouldIncludeNode(directives []*Directive, schema *Schema, fieldName, parentType string, ctx context.Context) (bool, error) {
+	// First check built-in directives
+	builtin, err := shouldIncludeNodeBuiltinOnly(directives)
+	if err != nil || !builtin {
+		return builtin, err
+	}
+
+	// Process custom directives
+	if schema != nil && schema.DirectiveHandlers != nil {
+		for _, directive := range directives {
+			if handler, exists := schema.DirectiveHandlers[directive.Name]; exists {
+				// Skip built-in directives as they're handled above
+				if directive.Name == "skip" || directive.Name == "include" {
+					continue
+				}
+				
+				// Create directive context
+				directiveCtx := struct {
+					FieldName  string
+					ParentType string
+					Context    context.Context
+				}{
+					FieldName:  fieldName,
+					ParentType: parentType,
+					Context:    ctx,
+				}
+				
+				result, err := handler(directive.Name, directive.Args, directiveCtx)
+				if err != nil {
+					return false, err
+				}
+				if !result {
+					return false, nil
+				}
+			}
+		}
 	}
 
 	return true, nil
@@ -382,4 +430,22 @@ func (e *Executor) resolveAndExecuteFunction(ctx context.Context, output *comput
 	}
 
 	return e.execute(ctx, output.Field.Type, value, output.Selection.SelectionSet)
+}
+
+// ExecuteWithSchema executes a GraphQL query with custom directive support
+func ExecuteWithSchema(ctx context.Context, schema *Schema, typ Type, source interface{}, query *Query) (interface{}, error) {
+	executor := &Executor{
+		iterate: false,
+		schema:  schema,
+	}
+	return executor.Execute(ctx, typ, source, query)
+}
+
+// Execute executes a GraphQL query without custom directive support (for backward compatibility)
+func Execute(ctx context.Context, typ Type, source interface{}, query *Query) (interface{}, error) {
+	executor := &Executor{
+		iterate: false,
+		schema:  nil,
+	}
+	return executor.Execute(ctx, typ, source, query)
 }
