@@ -180,6 +180,13 @@ func (e *Executor) executeObject(ctx context.Context, typ *Object, source interf
 }
 
 func (e *Executor) resolveAndExecute(ctx context.Context, field *Field, source interface{}, selection *Selection) (interface{}, error) {
+	// Execute BeforeResolve directives
+	var err error
+	ctx, err = e.executeBeforeDirectives(ctx, field, selection)
+	if err != nil {
+		return nil, err
+	}
+
 	value, err := safeExecuteResolver(ctx, field, source, selection.Args, selection.SelectionSet)
 	if err != nil {
 		return nil, err
@@ -195,7 +202,19 @@ func (e *Executor) resolveAndExecute(ctx context.Context, field *Field, source i
 		}, nil
 	}
 
-	return e.execute(ctx, field.Type, value, selection.SelectionSet)
+	// Execute type resolution
+	resolved, err := e.execute(ctx, field.Type, value, selection.SelectionSet)
+	if err != nil {
+		return nil, err
+	}
+
+	// Execute AfterResolve directives
+	resolved, err = e.executeAfterDirectives(ctx, field, selection, resolved)
+	if err != nil {
+		return nil, err
+	}
+
+	return resolved, nil
 }
 
 func safeExecuteResolver(ctx context.Context, field *Field, source, args interface{}, selectionSet *SelectionSet) (result interface{}, err error) {
@@ -338,6 +357,82 @@ func shouldIncludeNode(directives []*Directive) (bool, error) {
 	}
 
 	return true, nil
+}
+
+// executeBeforeDirectives runs BeforeResolve for all directives on a field
+func (e *Executor) executeBeforeDirectives(ctx context.Context, field *Field, selection *Selection) (context.Context, error) {
+	if field.Directives == nil || len(field.Directives) == 0 {
+		return ctx, nil
+	}
+
+	for _, directive := range field.Directives {
+		if directive.Handler == nil {
+			continue
+		}
+
+		// Type assert to the handler interface
+		type beforeHandler interface {
+			BeforeResolve(ctx context.Context, info map[string]interface{}) (context.Context, error)
+		}
+
+		handler, ok := directive.Handler.(beforeHandler)
+		if !ok {
+			continue
+		}
+
+		info := map[string]interface{}{
+			"name":      directive.Name,
+			"args":      directive.Args,
+			"fieldName": selection.Name,
+		}
+
+		var err error
+		ctx, err = handler.BeforeResolve(ctx, info)
+		if err != nil {
+			return ctx, err
+		}
+	}
+
+	return ctx, nil
+}
+
+// executeAfterDirectives runs AfterResolve for all directives on a field (in reverse order)
+func (e *Executor) executeAfterDirectives(ctx context.Context, field *Field, selection *Selection, result interface{}) (interface{}, error) {
+	if field.Directives == nil || len(field.Directives) == 0 {
+		return result, nil
+	}
+
+	// Execute in reverse order
+	for i := len(field.Directives) - 1; i >= 0; i-- {
+		directive := field.Directives[i]
+		if directive.Handler == nil {
+			continue
+		}
+
+		// Type assert to the handler interface
+		type afterHandler interface {
+			AfterResolve(ctx context.Context, info map[string]interface{}, result interface{}) (interface{}, error)
+		}
+
+		handler, ok := directive.Handler.(afterHandler)
+		if !ok {
+			continue
+		}
+
+		info := map[string]interface{}{
+			"name":      directive.Name,
+			"args":      directive.Args,
+			"fieldName": selection.Name,
+		}
+
+		var err error
+		result, err = handler.AfterResolve(ctx, info, result)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return result, nil
 }
 
 func (e *Executor) lateExecution(ctx context.Context, response interface{}) error {

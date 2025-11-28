@@ -14,6 +14,7 @@ type Schema struct {
 	objects      map[string]*Object
 	enumTypes    map[reflect.Type]*EnumMapping
 	inputObjects map[string]*InputObject
+	directives   map[string]*DirectiveDefinition
 }
 
 // NewSchema creates a new schema.
@@ -159,6 +160,21 @@ func (s *Schema) Subscription() *Object {
 	return s.Object("Subscription", Subscription{})
 }
 
+// Directive registers a custom directive with the schema
+func (s *Schema) Directive(name string, handler DirectiveHandler, locations []DirectiveLocation) *DirectiveDefinition {
+	if s.directives == nil {
+		s.directives = make(map[string]*DirectiveDefinition)
+	}
+
+	def := &DirectiveDefinition{
+		Name:      name,
+		Handler:   handler,
+		Locations: locations,
+	}
+	s.directives[name] = def
+	return def
+}
+
 // Build takes the schema we have built on our Query, Mutation and Subscription starting points and builds a full graphql.Schema
 // We can use graphql.Schema to execute and run queries. Essentially we read through all the methods we've attached to our
 // Query, Mutation and Subscription Objects and ensure that those functions are returning other Objects that we can resolve in our GraphQL graph.
@@ -169,6 +185,7 @@ func (s *Schema) Build() (*graphql.Schema, error) {
 		enumMappings: s.enumTypes,
 		typeCache:    make(map[reflect.Type]cachedType, 0),
 		inputObjects: make(map[reflect.Type]*InputObject, 0),
+		directives:   s.directives,
 	}
 
 	for _, object := range s.objects {
@@ -209,10 +226,18 @@ func (s *Schema) Build() (*graphql.Schema, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// Convert directives to interface{} map to avoid circular import
+	directives := make(map[string]interface{})
+	for name, def := range s.directives {
+		directives[name] = def
+	}
+
 	return &graphql.Schema{
 		Query:        queryTyp,
 		Mutation:     mutationTyp,
 		Subscription: subscriptionTyp,
+		Directives:   directives,
 	}, nil
 }
 
@@ -231,6 +256,7 @@ func (s *Schema) Clone() *Schema {
 		objects:      make(map[string]*Object, len(s.objects)),
 		inputObjects: make(map[string]*InputObject, len(s.inputObjects)),
 		enumTypes:    make(map[reflect.Type]*EnumMapping, len(s.enumTypes)),
+		directives:   make(map[string]*DirectiveDefinition, len(s.directives)),
 	}
 
 	for key, value := range s.objects {
@@ -243,6 +269,14 @@ func (s *Schema) Clone() *Schema {
 
 	for key, value := range s.enumTypes {
 		copy.enumTypes[key] = copyEnumMappings(value)
+	}
+
+	for key, value := range s.directives {
+		copy.directives[key] = &DirectiveDefinition{
+			Name:      value.Name,
+			Locations: value.Locations,
+			Handler:   value.Handler,
+		}
 	}
 
 	return &copy
